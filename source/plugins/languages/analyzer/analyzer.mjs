@@ -87,18 +87,21 @@ export class Analyzer {
   /**Clone a repository */
   async clone(repository) {
     const {repo, branch, path} = this.parse(repository)
-    let token
-
-    if (process.env.GITHUB_ACTIONS) {
-      token = core.getInput("token")
-    }
-
-    let url = /^https?:\/\//.test(repo) ? repo : `https://${token}@github.com/${repo}`
+    const token = process.env.GITHUB_ACTIONS ? core.getInput("token") : ""
+    const url = `https://github.com/${repo}`
     try {
       this.debug(`cloning https://github.com/${repo} to ${path}`)
       await fs.rm(path, {recursive: true, force: true})
       await fs.mkdir(path, {recursive: true})
-      await git(path).clone(url, ".", ["--single-branch"]).status()
+      const client = git(path)
+      const env = {...process.env, GIT_TERMINAL_PROMPT: "0"}
+      if (token) {
+        const index = Number(env.GIT_CONFIG_COUNT) || 0
+        env.GIT_CONFIG_COUNT = `${index + 1}`
+        env[`GIT_CONFIG_KEY_${index}`] = "http.https://github.com/.extraHeader"
+        env[`GIT_CONFIG_VALUE_${index}`] = `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`
+      }
+      await client.env(env).clone(url, ".", ["--single-branch"]).status()
       this.debug(`cloned https://github.com/${repo} to ${path}`)
       if (branch) {
         this.debug(`switching to branch ${branch} for ${repo}`)
@@ -106,8 +109,8 @@ export class Analyzer {
       }
       return true
     }
-    catch (error) {
-      this.debug(`failed to clone https://github.com/${repo} (${error})`)
+    catch {
+      this.debug(`failed to clone https://github.com/${repo}; check repository access and token permissions`)
       this.clean(path)
       return false
     }

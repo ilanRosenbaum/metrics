@@ -434,17 +434,20 @@ export default async function({sandbox = false} = {}) {
         console.debug(`metrics/app/${login} > 403 (not in allowed users)`)
         return res.status(403).send("Forbidden: username not in allowed list")
       }
+      const session = uapi(req.headers["x-metrics-session"])
+      if (session)
+        res.header("Cache-Control", "private, no-store")
       //Prevent multiples requests
-      if ((!debug) && (!mock) && (pending.has(login))) {
+      if ((!session) && (!debug) && (!mock) && (pending.has(login))) {
         console.debug(`metrics/app/${login} > awaiting pending request`)
         await pending.get(login)
       }
-      else {
+      else if (!session) {
         pending.set(login, new Promise(_solve => solve = _solve))
       }
 
       //Read cached data if possible
-      if ((!debug) && (cached) && (cache.get(login))) {
+      if ((!session) && (!debug) && (cached) && (cache.get(login))) {
         console.debug(`metrics/app/${login} > using cached image`)
         const {rendered, mime} = cache.get(login)
         res.header("Content-Type", mime)
@@ -468,11 +471,11 @@ export default async function({sandbox = false} = {}) {
         //Prepare settings
         const q = req.query
         console.debug(`metrics/app/${login} > ${util.inspect(q, {depth: Infinity, maxStringLength: 256})}`)
-        const octokit = {...api, ...uapi(req.headers["x-metrics-session"])}
-        let uconf = conf
+        const octokit = {...api, ...session}
+        let uconf = session ? {...conf, authenticated: session.login} : conf
         if ((octokit.login) && (conf.settings.extras?.logged) && (uconf.settings.extras?.features !== true)) {
           console.debug(`metrics/app/${login} > session is authenticated, adding additional permissions ${conf.settings.extras.logged}`)
-          uconf = {...conf, settings: {...conf.settings, extras: {...conf.settings.extras}}}
+          uconf = {...uconf, settings: {...conf.settings, extras: {...conf.settings.extras}}}
           uconf.settings.extras.features = uconf.settings.extras.features ?? []
           uconf.settings.extras.features.push(...conf.settings.extras.logged)
         }
@@ -492,7 +495,7 @@ export default async function({sandbox = false} = {}) {
           convert: convert !== "auto" ? convert : null,
         }, {Plugins, Templates})
         //Cache
-        if ((!debug) && (cached)) {
+        if ((!session) && (!debug) && (cached)) {
           const maxage = Math.round(Number(req.query.cache))
           cache.put(login, {rendered, mime}, maxage > 0 ? maxage : cached)
         }

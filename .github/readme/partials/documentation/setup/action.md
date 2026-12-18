@@ -25,8 +25,8 @@ No scopes are required, but additional one may be required depending on which fe
 As a general rule, the following scopes may be required:
 - `public_repo` for some plugins
 - `read:org` for all organizations related metrics
-- `repo` for all private repositories related metrics
-  - `read:user` for some private repositories related metrics
+- `repo` to read private repositories, including their language breakdowns
+- `read:user` for private and internal contributions in GitHub's contribution calendars
 - `read:packages` for some packages related metrics
 - `read:project` for some projects related metrics
 - `gist` for publishing renders to gists instead of a repository
@@ -36,7 +36,9 @@ As a general rule, the following scopes may be required:
 ![Setup a GitHub personal token](/.github/readme/imgs/setup_personal_token.light.png#gh-light-mode-only)
 ![Setup a GitHub personal token](/.github/readme/imgs/setup_personal_token.dark.png#gh-dark-mode-only)
 
-A scope-less token can still display private contributions by enabling `Include private contributions on my profile` in account settings:
+Use a classic personal access token belonging to the profile owner with both `repo` and `read:user` to generate both private-repository language totals and contribution graphs. If an organization requires SAML SSO, authorize the token for that organization as well. A token can only read repositories its owner has access to.
+
+A scope-less token can still display anonymized contribution counts by enabling `Include private contributions on my profile` on GitHub. This does not grant access to private repository language data. Contribution graphs show activity GitHub counts toward the profile, not every push or commit on every branch:
 
 ![Enable "Include private contributions on my profile`"](/.github/readme/imgs/setup_private_contributions.light.png#gh-light-mode-only)
 ![Enable "Include private contributions on my profile`"](/.github/readme/imgs/setup_private_contributions.dark.png#gh-dark-mode-only)

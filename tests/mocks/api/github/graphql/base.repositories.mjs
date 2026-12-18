@@ -8,7 +8,7 @@ export default function({faker, query, login = faker.internet.userName()}) {
           return this.repositories
         },
         repositories: {
-          edges: [],
+          pageInfo: {hasNextPage: false, endCursor: null},
           nodes: [],
         },
       },
@@ -19,11 +19,7 @@ export default function({faker, query, login = faker.internet.userName()}) {
           return this.repositories
         },
         repositories: {
-          edges: [
-            {
-              cursor: "MOCKED_CURSOR",
-            },
-          ],
+          pageInfo: {hasNextPage: false, endCursor: "MOCKED_CURSOR"},
           nodes: [
             {
               name: faker.lorem.words(),

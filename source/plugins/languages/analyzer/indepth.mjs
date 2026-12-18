@@ -17,9 +17,11 @@ export class IndepthAnalyzer extends Analyzer {
   /**Run analyzer */
   run({repositories}) {
     this.manual.repositories = repositories.filter(repo => typeof repo === "string")
+    const explicit = new Set(this.manual.repositories.map(repo => this.parse(repo).repo.toLowerCase()))
+    const selected = repositories.filter(repo => typeof repo === "string" || !explicit.has(this.parse(repo).repo.toLowerCase()))
     return super.run(async () => {
       await this.gpgarmor()
-      for (const repository of repositories) {
+      for (const repository of selected) {
         if (this.results.partial.global)
           break
         if (this.ignore(repository))

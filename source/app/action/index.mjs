@@ -220,6 +220,9 @@ function quit(reason) {
           )
         }
         info("Token validity", "seems ok")
+        const scopes = headers["x-oauth-scopes"].split(",").map(scope => scope.trim())
+        if (scopes.includes("repo") && !scopes.includes("read:user") && !scopes.includes("user"))
+          console.warn('::warning::This token has "repo" but not "read:user". Add "read:user" to include private and internal activity in GitHub contribution graphs.')
       }
       catch {
         info("Token validity", "(could not verify)")

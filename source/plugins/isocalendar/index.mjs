@@ -86,12 +86,8 @@ async function statistics({login, graphql, queries, start, end, calendar}) {
     to.setUTCHours(+4 * 7 * 24)
     if (to > end)
       to = end
-    //Ensure that date ranges are not overlapping by setting it to previous day at 23:59:59.999
-    const dto = new Date(to)
-    dto.setUTCHours(-1)
-    dto.setUTCMinutes(59)
-    dto.setUTCSeconds(59)
-    dto.setUTCMilliseconds(999)
+    //GitHub uses inclusive endpoints. Include today's contributions in the final window.
+    const dto = to === end ? end : new Date(to.getTime() - 1)
     //Fetch data from api
     console.debug(`metrics/compute/${login}/plugins > isocalendar > loading calendar from "${from.toISOString()}" to "${dto.toISOString()}"`)
     const {user: {calendar: {contributionCalendar: {weeks}}}} = await graphql(queries.isocalendar.calendar({login, from: from.toISOString(), to: dto.toISOString()}))

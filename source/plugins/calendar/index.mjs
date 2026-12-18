@@ -10,9 +10,10 @@ export default async function({login, q, data, imports, graphql, queries, accoun
     let {limit} = imports.metadata.plugins.calendar.inputs({data, account, q})
 
     //Compute boundaries
-    const registration = new Date(data.user.createdAt)
-    const end = new Date().getFullYear()
-    const start = (limit > 0 ? new Date(end - limit + 1, 0) : limit < 0 ? new Date(new Date(registration).setFullYear(registration.getFullYear() + limit)) : registration).getFullYear()
+    const now = new Date()
+    const registration = new Date(data.user.createdAt).getUTCFullYear()
+    const end = now.getUTCFullYear()
+    const start = limit > 0 ? end - limit + 1 : registration + Math.min(limit, 0)
 
     //Load contribution calendar
     console.debug(`metrics/compute/${login}/plugins > calendar > processing years ${start} to ${end}`)
@@ -20,8 +21,8 @@ export default async function({login, q, data, imports, graphql, queries, accoun
     for (let year = start; year <= end; year++) {
       console.debug(`metrics/compute/${login}/plugins > calendar > processing year ${year}`)
       const weeks = []
-      const newyear = new Date(year, 0, 1)
-      const endyear = (year === end) ? new Date() : new Date(year, 11, 31)
+      const newyear = new Date(Date.UTC(year, 0, 1))
+      const endyear = year === end ? now : new Date(Date.UTC(year + 1, 0, 1))
       for (let from = new Date(newyear); from < endyear;) {
         //Set date range and ensure we start on sundays
         let to = new Date(from)
@@ -31,15 +32,11 @@ export default async function({login, q, data, imports, graphql, queries, accoun
         if (to > endyear)
           to = endyear
 
-        //Ensure that date ranges are not overlapping by setting it to previous day at 23:59:59.999
-        const dto = new Date(to)
-        dto.setUTCHours(-1)
-        dto.setUTCMinutes(59)
-        dto.setUTCSeconds(59)
-        dto.setUTCMilliseconds(999)
+        //GitHub uses inclusive endpoints. Only the current range ends at the current time.
+        const dto = year === end && to === endyear ? now : new Date(to.getTime() - 1)
         //Fetch data from api
         console.debug(`metrics/compute/${login}/plugins > calendar > loading calendar from "${from.toISOString()}" to "${dto.toISOString()}"`)
-        const {user: {calendar: {contributionCalendar}}} = await graphql(queries.isocalendar.calendar({login, from: from.toISOString(), to: dto.toISOString()}))
+        const {user: {calendar: {contributionCalendar}}} = await graphql(queries.calendar.default({login, from: from.toISOString(), to: dto.toISOString()}))
         weeks.push(...contributionCalendar.weeks)
         //Set next date range start
         from = new Date(to)

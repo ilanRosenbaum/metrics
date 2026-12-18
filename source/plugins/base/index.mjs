@@ -10,7 +10,7 @@ export default async function({login, graphql, rest, data, q, queries, imports, 
   let {indepth, hireable, skip, "repositories.forks": _forks, "repositories.affiliations": _affiliations, "repositories.batch": _batch} = imports.metadata.plugins.base.inputs({data, q, account: "bypass"})
   const repositories = conf.settings.repositories || 100
   const forks = _forks ? "" : ", isFork: false"
-  const affiliations = _affiliations?.length ? `, ownerAffiliations: [${_affiliations.map(x => x.toLocaleUpperCase()).join(", ")}]${conf.authenticated === login ? `, affiliations: [${_affiliations.map(x => x.toLocaleUpperCase()).join(", ")}]` : ""}` : ""
+  const affiliations = _affiliations?.length ? `, ownerAffiliations: [${_affiliations.map(x => x.toLocaleUpperCase()).join(", ")}]${conf.authenticated?.toLowerCase() === login.toLowerCase() ? `, affiliations: [${_affiliations.map(x => x.toLocaleUpperCase()).join(", ")}]` : ""}` : ""
   console.debug(`metrics/compute/${login}/base > affiliations constraints ${affiliations}`)
 
   //Skip initial data gathering if not needed
@@ -103,12 +103,8 @@ export default async function({login, graphql, rest, data, q, queries, imports, 
               to.setUTCHours(+6 * 4 * 7 * 24)
               if (to > end)
                 to = end
-              //Ensure that date ranges are not overlapping by setting it to previous day at 23:59:59.999
-              const dto = new Date(to)
-              dto.setUTCHours(-1)
-              dto.setUTCMinutes(59)
-              dto.setUTCSeconds(59)
-              dto.setUTCMilliseconds(999)
+              //GitHub uses inclusive endpoints. Include today's contributions in the final window.
+              const dto = to === end ? end : new Date(to.getTime() - 1)
               //Fetch data from api
               try {
                 console.debug(`metrics/compute/${login}/plugins > base > loading contributions collections for ${field} from "${from.toISOString()}" to "${dto.toISOString()}"`)
@@ -145,36 +141,30 @@ export default async function({login, graphql, rest, data, q, queries, imports, 
       for (const type of ({user: ["repositories", "repositoriesContributedTo"], organization: ["repositories"]}[account] ?? [])) {
         //Iterate through repositories
         let cursor = null
-        let pushed = 0
         const options = {repositories: {forks, affiliations, constraints: ""}, repositoriesContributedTo: {forks: "", affiliations: "", constraints: ", includeUserRepositories: false, contributionTypes: COMMIT"}}[type] ?? null
         data.user[type] = data.user[type] ?? {}
         data.user[type].nodes = data.user[type].nodes ?? []
-        do {
+        while (data.user[type].nodes.length < repositories) {
           console.debug(`metrics/compute/${login}/base > retrieving ${type} after ${cursor}`)
-          const request = {}
+          const batch = Math.min(repositories - data.user[type].nodes.length, _batch, account === "organization" ? 25 : 100)
+          let request
           try {
-            Object.assign(request, await graphql(queries.base.repositories({login, account, type, after: cursor ? `after: "${cursor}"` : "", repositories: Math.min(repositories, {user: _batch, organization: Math.min(25, _batch)}[account]), ...options})))
+            request = await graphql(queries.base.repositories({login, account, type, after: cursor ? `after: "${cursor}"` : "", repositories: batch, ...options}))
           }
           catch (error) {
-            console.debug(`metrics/compute/${login}/base > failed to retrieve ${_batch} repositories after ${cursor}, this is probably due to an API timeout, halving batch`)
-            _batch = Math.floor(_batch / 2)
-            if (_batch < 1) {
-              console.debug(`metrics/compute/${login}/base > failed to retrieve repositories, cannot halve batch anymore`)
+            console.debug(`metrics/compute/${login}/base > failed to retrieve ${batch} repositories after ${cursor}, this is probably due to an API timeout, halving batch`)
+            if (batch <= 1)
               throw error
-            }
+            _batch = Math.floor(batch / 2)
             continue
           }
-          const {[account]: {[type]: {edges = [], nodes = []} = {}}} = request
-          cursor = edges?.[edges?.length - 1]?.cursor
+          const {[account]: {[type]: {pageInfo, nodes = []} = {}}} = request
           data.user[type].nodes.push(...nodes)
-          pushed = nodes.length
-          console.debug(`metrics/compute/${login}/base > retrieved ${pushed} ${type} after ${cursor}`)
-          if (pushed < repositories) {
-            console.debug(`metrics/compute/${login}/base > retrieved less repositories than expected, probably no more to fetch`)
+          console.debug(`metrics/compute/${login}/base > retrieved ${nodes.length} ${type} after ${cursor}`)
+          if (!pageInfo?.hasNextPage || !pageInfo.endCursor || pageInfo.endCursor === cursor)
             break
-          }
+          cursor = pageInfo.endCursor
         }
-        while ((pushed) && (cursor) && ((data.user.repositories?.nodes?.length ?? 0) + (data.user.repositoriesContributedTo?.nodes?.length ?? 0) < repositories))
         //Limit repositories
         console.debug(`metrics/compute/${login}/base > keeping only ${repositories} ${type}`)
         data.user[type].nodes.splice(repositories)
@@ -192,7 +182,7 @@ export default async function({login, graphql, rest, data, q, queries, imports, 
       }
       //Shared options
       let {"repositories.skipped": skipped, "users.ignored": ignored, "commits.authoring": authoring} = imports.metadata.plugins.base.inputs({data, q, account: "bypass"})
-      data.shared = {"repositories.skipped": skipped, "users.ignored": ignored, "commits.authoring": authoring, "repositories.batch": _batch}
+      data.shared = {"repositories.skipped": skipped, "users.ignored": ignored, "commits.authoring": authoring, "repositories.batch": _batch, "repositories.forks": _forks}
       console.debug(`metrics/compute/${login}/base > shared options > ${JSON.stringify(data.shared)}`)
       //Success
       console.debug(`metrics/compute/${login}/base > graphql query > account ${account} > success`)

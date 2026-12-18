@@ -41,18 +41,26 @@ export default async function({login, data, imports, q, rest, account}, {enabled
     colors = Object.fromEntries(decodeURIComponent(colors).split(",").map(x => x.trim().toLocaleLowerCase()).filter(x => x).map(x => x.split(":").map(x => x.trim())))
     console.debug(`metrics/compute/${login}/plugins > languages > custom colors ${JSON.stringify(colors)}`)
 
-    //Unique languages
-    const repositories = context.mode === "repository" ? data.user.repositories.nodes : [...data.user.repositories.nodes, ...data.user.repositoriesContributedTo.nodes]
-    const unique = new Set(repositories.flatMap(repository => repository.languages.edges.map(({node: {name}}) => name))).size
+    //A repository may appear in both connections when broad affiliations are enabled.
+    const repositories = new Map()
+    for (const repository of [
+      ...data.user.repositories.nodes,
+      ...(context.mode === "user" ? data.user.repositoriesContributedTo.nodes : []),
+    ]) {
+      if (context.mode === "user" && repository.isFork && !data.shared["repositories.forks"])
+        continue
+      const key = `${repository.owner.login}/${repository.name}`.toLowerCase()
+      if (!repositories.has(key) && imports.filters.repo(repository, skipped))
+        repositories.set(key, repository)
+    }
+    const selected = [...repositories.values()]
+    const unique = new Set(selected.flatMap(repository => repository.languages.edges.map(({node: {name}}) => name))).size
 
     //Iterate through user's repositories and retrieve languages data
-    console.debug(`metrics/compute/${login}/plugins > languages > processing ${data.user.repositories.nodes.length} repositories`)
+    console.debug(`metrics/compute/${login}/plugins > languages > processing ${selected.length} repositories`)
     const languages = {unique, sections, details, indepth, colors: {}, total: 0, stats: {}, "stats.recent": {}}
     const customColors = {}
-    for (const repository of data.user.repositories.nodes) {
-      //Skip repository if asked
-      if (!imports.filters.repo(repository, skipped))
-        continue
+    for (const repository of selected) {
       //Process repository languages
       for (const {size, node: {color, name}} of Object.values(repository.languages.edges)) {
         languages.stats[name] = (languages.stats[name] ?? 0) + size
@@ -81,7 +89,7 @@ export default async function({login, data, imports, q, rest, account}, {enabled
       try {
         console.debug(`metrics/compute/${login}/plugins > languages > switching to indepth mode (this may take some time)`)
         const existingColors = languages.colors
-        Object.assign(languages, await indepth_analyzer({login, data, imports, rest, context, repositories: repositories.concat(_indepth_custom)}, {skipped, categories, timeout}))
+        Object.assign(languages, await indepth_analyzer({login, data, imports, rest, context, repositories: selected.concat(_indepth_custom)}, {skipped, categories, timeout}))
         Object.assign(languages.colors, existingColors)
         console.debug(`metrics/compute/${login}/plugins > languages > indepth analysis processed successfully ${languages.commits} and missed ${languages.missed.commits} commits in ${languages.elapsed.toFixed(2)}m`)
       }
