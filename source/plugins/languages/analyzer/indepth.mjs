@@ -163,7 +163,7 @@ export class IndepthAnalyzer extends Analyzer {
           //File marker
           if (this.markers.file.test(line)) {
             edition = {
-              path: `${path}/${line.match(this.markers.file)?.groups?.file}`.replace(/\\/g, "/"),
+              path: `${path}/${line.match(this.markers.file)?.groups?.file.replace(/\t$/, "")}`.replace(/\\/g, "/"),
               added: {lines: 0, bytes: 0},
               deleted: {lines: 0, bytes: 0},
             }
@@ -198,19 +198,17 @@ export class IndepthAnalyzer extends Analyzer {
   async linguist(path, {commit, cache}) {
     const result = {total: 0, files: 0, missed: {lines: 0, bytes: 0}, lines: {}, stats: {}}
     const edited = new Set()
-    const seen = new Set()
+    const changed = commit.editions.filter(edition => !(edition.path in cache.files))
+    if (changed.length) {
+      this.debug(`running linguist on ${changed.length} uncached file edits at ${commit.sha}`)
+      await this.shell.run(`git checkout ${commit.sha}`, {cwd: path, env: {LANG: "en_GB"}}, {log: false, debug: false, prefixed: false})
+      const {files: {results: files}, languages: {results: languages}} = await linguist(path, {ignoredFiles: changedFileIgnores(path, changed), offline: true})
+      Object.assign(cache.files, files)
+      Object.assign(cache.languages, languages)
+    }
     for (const edition of commit.editions) {
       edited.add(edition.path)
 
-      //Guess file language with linguist (only run it once per sha)
-      if ((!(edition.path in cache.files)) && (!seen.has(commit.sha))) {
-        this.debug(`language for file ${edition.path} is not in cache, running linguist at ${commit.sha}`)
-        await this.shell.run(`git checkout ${commit.sha}`, {cwd: path, env: {LANG: "en_GB"}}, {log: false, debug: false, prefixed: false})
-        const {files: {results: files}, languages: {results: languages}} = await linguist(path)
-        Object.assign(cache.files, files)
-        Object.assign(cache.languages, languages)
-        seen.add(commit.sha)
-      }
       if (!(edition.path in cache.files))
         cache.files[edition.path] = "<unknown>"
 
@@ -230,4 +228,24 @@ export class IndepthAnalyzer extends Analyzer {
     result.files = edited.size
     return result
   }
+}
+
+/**Keep changed files and their ancestors visible to Linguist's directory walker. */
+function changedFileIgnores(root, editions) {
+  const dirs = new Set()
+  const files = new Set()
+  for (const edition of editions) {
+    const relative = paths.relative(root, edition.path)
+    if (!relative || relative === ".." || relative.startsWith(`..${paths.sep}`) || paths.isAbsolute(relative) || /[\r\n]/.test(relative))
+      continue
+    const parts = relative.split(paths.sep).map(part => part.replace(/[\\*?[\] ]/g, "\\$&"))
+    const name = parts.pop()
+    let parent = ""
+    for (const part of parts) {
+      parent += `/${part}`
+      dirs.add(parent)
+    }
+    files.add(`${parent}/${name}`)
+  }
+  return ["/*", ...[...dirs].flatMap(dir => [`!${dir}/`, `${dir}/*`]), ...[...files].map(file => `!${file}`)]
 }
