@@ -280,6 +280,8 @@ The default algorithm uses the top languages from each repository you contribute
 The `plugin_languages_indepth` option lets you use a more advanced algorithm for more accurate statistics.
 Under the hood, it will clone your repositories, run [linguist-js](https://github.com/Nixinova/Linguist) (a JavaScript port of [GitHub linguist](https://github.com/github/linguist)) and iterate over patches matching your `commits_authoring` setting.
 
+In-depth analysis uses a blobless partial clone: it keeps the selected branch's commit history and downloads file contents as needed to diff and classify matching commits. It does not check out entire repository snapshots.
+
 Since git lets you use any email and username for commits, *metrics* may not be able to detect a commit ownership if it isn't the same as your GitHub personal data. By default, it will use your GitHub username, but you can configure additional matching usernames and email addresses using `commits_authoring` option.
 
 *Example: configuring `indepth` mode*

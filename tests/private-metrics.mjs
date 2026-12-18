@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
+import {execFileSync} from "node:child_process"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
-import {fileURLToPath} from "node:url"
+import {fileURLToPath, pathToFileURL} from "node:url"
+import {spawn} from "../source/app/metrics/utils.mjs"
 import base from "../source/plugins/base/index.mjs"
 import calendar from "../source/plugins/calendar/index.mjs"
 import isocalendar from "../source/plugins/isocalendar/index.mjs"
@@ -88,24 +90,43 @@ test("in-depth analysis processes an explicitly listed private repository only o
   assert.deepEqual(cloned, [publicRepo, "work/APP"])
 })
 
-test("in-depth Linguist scans only changed files and keeps repository language overrides", async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "metrics-linguist-"))
+test("in-depth Linguist fetches historical changed blobs but leaves unrelated blobs remote", async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "metrics-linguist-test-"))
   try {
+    const source = `${temp}/source`
+    const root = `${temp}/clone`
+    const git = (cwd, ...args) => execFileSync("git", args, {cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim()
+    await fs.mkdir(`${source}/nested folder`, {recursive: true})
+    git(source, "init", "-b", "main")
+    git(source, "config", "uploadpack.allowFilter", "true")
+    await fs.writeFile(`${source}/nested folder/unrelated.rb`, "puts 'hello'\n")
+    await fs.writeFile(`${source}/.gitattributes`, "*.custom linguist-language=Python\n")
+    git(source, "add", ".")
+    git(source, "-c", "user.name=Other", "-c", "user.email=other@example.test", "commit", "-m", "Repository setup")
+    await fs.writeFile(`${source}/nested folder/changed.custom`, "print('hello')\n")
+    git(source, "add", ".")
+    git(source, "-c", "user.name=Alice", "-c", "user.email=alice@example.test", "commit", "-m", "Historical files")
+    const historical = git(source, "rev-parse", "HEAD")
+    const unrelatedBlob = git(source, "rev-parse", "HEAD:nested folder/unrelated.rb")
+    await fs.writeFile(`${source}/.gitattributes`, "*.custom linguist-language=Ruby\n")
+    git(source, "-c", "user.name=Alice", "-c", "user.email=alice@example.test", "commit", "-am", "Change language rules")
+    git(temp, "clone", "--single-branch", "--filter=blob:none", "--no-checkout", `${pathToFileURL(source)}`, root)
+
     const changed = `${root}/nested folder/changed.custom`
     const unrelated = `${root}/nested folder/unrelated.rb`
     const cache = {files: {}, languages: {}}
-    await fs.mkdir(`${root}/nested folder`)
-    await fs.writeFile(changed, "print('hello')\n")
-    await fs.writeFile(unrelated, "puts 'hello'\n")
-    await fs.writeFile(`${root}/.gitattributes`, "*.custom linguist-language=Python\n")
-    const analyzer = new IndepthAnalyzer(login, {shell: {run: async () => {}}})
-    const edition = {path: changed, added: {bytes: 14, lines: 1}}
-    const result = await analyzer.linguist(root, {commit: {sha: "fixture", editions: [edition]}, cache})
+    const analyzer = new IndepthAnalyzer(login, {shell: {spawn}})
+    const editions = await analyzer.editions(root, {sha: historical})
+    const edition = editions.find(edition => edition.path === changed)
+    assert.deepEqual(edition?.added, {bytes: 14, lines: 1})
+    const result = await analyzer.linguist(root, {commit: {sha: historical, editions: [edition]}, cache})
     assert.deepEqual(result.stats, {Python: 14})
     assert.equal(cache.files[unrelated], undefined)
+    assert.ok(git(root, "rev-list", "--objects", "--all", "--missing=print").split("\n").includes(`?${unrelatedBlob}`))
+    assert.deepEqual(await fs.readdir(root), [".git"])
   }
   finally {
-    await fs.rm(root, {recursive: true, force: true})
+    await fs.rm(temp, {recursive: true, force: true})
   }
 })
 

@@ -1,9 +1,13 @@
 //Imports
+import {execFile} from "node:child_process"
 import fs from "fs/promises"
 import linguist from "linguist-js"
 import os from "os"
 import paths from "path"
+import {promisify} from "node:util"
 import { Analyzer } from "./analyzer.mjs"
+
+const exec = promisify(execFile)
 
 /**Indepth analyzer */
 export class IndepthAnalyzer extends Analyzer {
@@ -28,8 +32,12 @@ export class IndepthAnalyzer extends Analyzer {
           continue
         if (await this.clone(repository)) {
           const {path, ref} = this.parse(repository)
-          await this.analyze(path, {ref})
-          await this.clean(path)
+          try {
+            await this.analyze(path, {ref})
+          }
+          finally {
+            await this.clean(path)
+          }
         }
       }
     })
@@ -151,7 +159,7 @@ export class IndepthAnalyzer extends Analyzer {
     const editions = []
     let edition = null
     let cursor = 0
-    await this.shell.spawn("git", ["log", sha, "--format=''", "--max-count=1", "--patch"], {cwd: path, env: {LANG: "en_GB"}}, {
+    await this.shell.spawn("git", ["log", sha, "--format=''", "--max-count=1", "--patch"], {cwd: path, env: {...this.gitEnvironment(), LANG: "en_GB"}}, {
       debug: false,
       stdout: line => {
         try {
@@ -201,8 +209,7 @@ export class IndepthAnalyzer extends Analyzer {
     const changed = commit.editions.filter(edition => !(edition.path in cache.files))
     if (changed.length) {
       this.debug(`running linguist on ${changed.length} uncached file edits at ${commit.sha}`)
-      await this.shell.run(`git checkout ${commit.sha}`, {cwd: path, env: {LANG: "en_GB"}}, {log: false, debug: false, prefixed: false})
-      const {files: {results: files}, languages: {results: languages}} = await linguist(path, {ignoredFiles: changedFileIgnores(path, changed), offline: true})
+      const {files: {results: files}, languages: {results: languages}} = await this.classify(path, commit.sha, changed)
       Object.assign(cache.files, files)
       Object.assign(cache.languages, languages)
     }
@@ -228,24 +235,48 @@ export class IndepthAnalyzer extends Analyzer {
     result.files = edited.size
     return result
   }
-}
 
-/**Keep changed files and their ancestors visible to Linguist's directory walker. */
-function changedFileIgnores(root, editions) {
-  const dirs = new Set()
-  const files = new Set()
-  for (const edition of editions) {
-    const relative = paths.relative(root, edition.path)
-    if (!relative || relative === ".." || relative.startsWith(`..${paths.sep}`) || paths.isAbsolute(relative) || /[\r\n]/.test(relative))
-      continue
-    const parts = relative.split(paths.sep).map(part => part.replace(/[\\*?[\] ]/g, "\\$&"))
-    const name = parts.pop()
-    let parent = ""
-    for (const part of parts) {
-      parent += `/${part}`
-      dirs.add(parent)
+  /**Classify changed blobs in an isolated worktree, preserving historical Linguist rules. */
+  async classify(root, sha, editions) {
+    const changed = new Set()
+    const wanted = new Set()
+    for (const edition of editions) {
+      const file = paths.relative(root, edition.path)
+      if (!file || file === ".." || file.startsWith(`..${paths.sep}`) || paths.isAbsolute(file))
+        continue
+      changed.add(file)
+      wanted.add(file)
+      for (let dir = paths.dirname(file);; dir = paths.dirname(dir)) {
+        wanted.add(paths.join(dir, ".gitattributes"))
+        wanted.add(paths.join(dir, ".gitignore"))
+        if (dir === ".")
+          break
+      }
     }
-    files.add(`${parent}/${name}`)
+    const temp = await fs.mkdtemp(paths.join(os.tmpdir(), "metrics-linguist-"))
+    try {
+      const worktree = paths.join(temp, "files")
+      await fs.mkdir(worktree)
+      const env = {...this.gitEnvironment(), GIT_INDEX_FILE: paths.join(temp, "index"), GIT_WORK_TREE: worktree}
+      const git = args => exec("git", args, {cwd: root, env, timeout: 300 * 1000})
+      await git(["read-tree", sha])
+      const candidates = [...wanted]
+      for (let i = 0; i < candidates.length; i += 100) {
+        const batch = candidates.slice(i, i + 100)
+        const {stdout} = await git(["--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...batch])
+        const regular = stdout.split("\0").filter(entry => /^100(?:644|755) /.test(entry))
+          .map(entry => entry.slice(entry.indexOf("\t") + 1)).filter(file => wanted.has(file))
+        if (regular.length)
+          await git(["checkout-index", "--ignore-skip-worktree-bits", "--prefix", `${worktree}/`, "--", ...regular])
+      }
+      const result = await linguist(worktree, {offline: true})
+      result.files.results = Object.fromEntries(Object.entries(result.files.results)
+        .map(([file, language]) => [paths.relative(worktree, file), language])
+        .filter(([file]) => changed.has(file)).map(([file, language]) => [paths.join(root, file).replace(/\\/g, "/"), language]))
+      return result
+    }
+    finally {
+      await fs.rm(temp, {recursive: true, force: true})
+    }
   }
-  return ["/*", ...[...dirs].flatMap(dir => [`!${dir}/`, `${dir}/*`]), ...[...files].map(file => `!${file}`)]
 }
